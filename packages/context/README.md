@@ -333,10 +333,10 @@ docker run --rm -p 8080:8080 \
   ghcr.io/teejs/context:latest
 ```
 
-| Tag | Moves when |
-|-----|------------|
+| Tag                   | Moves when                                                                                    |
+| --------------------- | --------------------------------------------------------------------------------------------- |
 | `latest`, `<version>` | the package version changes on `main`, which is the commit each npm release is published from |
-| `main`, `sha-<short>` | every push to `main` that touches the package |
+| `main`, `sha-<short>` | every push to `main` that touches the package                                                 |
 
 To build the image yourself:
 
@@ -599,17 +599,17 @@ The HTTP transport uses the [MCP Streamable HTTP](https://modelcontextprotocol.i
 
 The HTTP server bounds its own resource use so clients that disappear without closing their session cannot exhaust it. Tune the limits with environment variables (positive integers; an invalid value is a startup error):
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CONTEXT_MAX_SESSIONS` | `64` | Maximum concurrent MCP sessions. New sessions beyond this get HTTP 503 with a `Retry-After` header. |
-| `CONTEXT_SESSION_IDLE_TIMEOUT` | `1800` | Seconds a session may sit with no requests and no open SSE stream before the server closes it. A client whose session was closed gets HTTP 404 and must re-initialize. |
+| Variable                       | Default | Description                                                                                                                                                            |
+| ------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONTEXT_MAX_SESSIONS`         | `64`    | Maximum concurrent MCP sessions. New sessions beyond this get HTTP 503 with a `Retry-After` header.                                                                    |
+| `CONTEXT_SESSION_IDLE_TIMEOUT` | `1800`  | Seconds a session may sit with no requests and no open SSE stream before the server closes it. A client whose session was closed gets HTTP 404 and must re-initialize. |
 
 The HTTP server bounds its own resource use so clients that disappear without closing their session cannot exhaust it. Tune the limits with environment variables (positive integers; an invalid value is a startup error):
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CONTEXT_MAX_SESSIONS` | `64` | Maximum concurrent MCP sessions. New sessions beyond this get HTTP 503 with a `Retry-After` header. |
-| `CONTEXT_SESSION_IDLE_TIMEOUT` | `1800` | Seconds a session may sit with no requests and no open SSE stream before the server closes it. A client whose session was closed gets HTTP 404 and must re-initialize. |
+| Variable                       | Default | Description                                                                                                                                                            |
+| ------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONTEXT_MAX_SESSIONS`         | `64`    | Maximum concurrent MCP sessions. New sessions beyond this get HTTP 503 with a `Retry-After` header.                                                                    |
+| `CONTEXT_SESSION_IDLE_TIMEOUT` | `1800`  | Seconds a session may sit with no requests and no open SSE stream before the server closes it. A client whose session was closed gets HTTP 404 and must re-initialize. |
 
 Running stdio sessions reload automatically. While a stdio `context serve` is connected, a separate `context add` or `context remove` updates the server's installed-package list and refreshes the `get_docs` tool, so the connected MCP client picks up the change via a `tools/list_changed` notification without reconnecting or restarting the server. This live reload is stdio-only: an HTTP server started with `--http` does not watch the package directory, so restart it to see packages added or removed by the CLI.
 
