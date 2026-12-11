@@ -1,18 +1,15 @@
 #!/usr/bin/env node
 
 import {
-  copyFileSync,
   createWriteStream,
   existsSync,
   mkdirSync,
-  readdirSync,
-  renameSync,
   statSync,
   unlinkSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Command } from "commander";
 
@@ -20,6 +17,7 @@ const require = createRequire(import.meta.url);
 const { version } = require("../package.json") as { version: string };
 
 import { loadAuth, saveAuth } from "./auth.js";
+import { parseDocument } from "./build.js";
 import { getServerUrl } from "./config.js";
 import { getDatabaseBackend, initDatabase } from "./database.js";
 import { downloadPackage, searchPackages } from "./download.js";
@@ -49,22 +47,34 @@ import {
   NO_DOCUMENTATION_FOUND_MESSAGE,
   SEARCH_PACKAGES_NAME_DESCRIPTION,
 } from "./guidance.js";
+import {
+  formatIngestionSummary,
+  type IngestionDiagnostic,
+  IngestionError,
+} from "./ingestion.js";
+import { writeIngestionReport } from "./ingestion-report.js";
 import { fetchLinkedDocs } from "./llms-txt.js";
 import {
   type BuildResult,
   buildPackage,
   type MarkdownFile,
+  type PackageBuildOptions,
 } from "./package-builder.js";
+import { copyPackageFile, createPackageTempFile } from "./package-file.js";
 import { type SearchResult, search } from "./search.js";
 import { ContextServer, type HttpServerOptions } from "./server.js";
+import { ensurePackagesDirectory } from "./staging.js";
 import {
   getPackageFileName,
   isAllowedLibrary,
+  loadPackages,
   type PackageInfo,
   PackageStore,
   packageKey,
   readPackageInfo,
+  reloadPackages,
 } from "./store.js";
+import { watchDirectory } from "./watch.js";
 
 type SourceType = "file" | "url" | "git" | "local-dir" | "website";
 
@@ -352,11 +362,17 @@ async function addFromWebsite(
     );
 
     console.log(`Building package...`);
-    const result = buildPackage(outputPath, files, {
-      name: packageName,
-      version: versionLabel,
-      sourceUrl: source,
-    });
+    const result = buildWithDiagnostics(
+      outputPath,
+      files,
+      {
+        strict: options.strict,
+        name: packageName,
+        version: versionLabel,
+        sourceUrl: source,
+      },
+      options.diagnostics,
+    );
 
     if (result.sectionCount === 0) {
       throw new Error(
@@ -386,18 +402,38 @@ async function addFromWebsite(
 
   const isFullIndex = resolvedUrl.endsWith("/llms-full.txt");
 
-  // Always include the index itself so the H1/intro content is preserved.
-  const files: MarkdownFile[] = [
-    {
-      path: isFullIndex ? "llms-full.txt" : "llms.txt",
-      content,
-    },
-  ];
+  // Preserve the index itself when it contributes H1/intro content.
+  const files: MarkdownFile[] = [];
+  const diagnostics: IngestionDiagnostic[] = [];
 
-  // llms.txt is a curated index of links — follow them to fetch the actual
-  // documentation. llms-full.txt already inlines everything, so skip.
-  if (!isFullIndex) {
+  if (isFullIndex) {
+    files.push({ path: "llms-full.txt", content });
+  } else {
+    // A link-only llms.txt index is a curated table of contents, not
+    // documentation: record it as excluded rather than letting --strict
+    // reject it as an empty document when the linked pages all succeed.
+    let indexHasSections = true;
+    try {
+      indexHasSections = parseDocument(content, "llms.txt").sections.length > 0;
+    } catch {
+      // Keep the index in the build and let buildPackage report the parse
+      // error through the normal ingestion diagnostics path.
+    }
+    if (indexHasSections) {
+      files.push({ path: "llms.txt", content });
+    } else {
+      diagnostics.push({
+        path: "llms.txt",
+        kind: "file",
+        outcome: "excluded",
+        reason: "llms index",
+      });
+    }
+
+    // llms.txt is a curated index of links — follow them to fetch the actual
+    // documentation.
     const linkedFiles = await fetchLinkedDocs(content, resolvedUrl, {
+      diagnostics,
       log: (msg) => {
         console.log(msg);
       },
@@ -413,11 +449,18 @@ async function addFromWebsite(
   );
 
   console.log(`Building package...`);
-  const result = buildPackage(outputPath, files, {
-    name: packageName,
-    version: versionLabel,
-    sourceUrl: source,
-  });
+  const result = buildWithDiagnostics(
+    outputPath,
+    files,
+    {
+      diagnostics,
+      strict: options.strict,
+      name: packageName,
+      version: versionLabel,
+      sourceUrl: source,
+    },
+    options.diagnostics,
+  );
 
   if (result.sectionCount === 0) {
     throw new Error(
@@ -497,28 +540,13 @@ function savePackageCopy(
     destPath = join(resolvedSavePath, getPackageFileName(packageName, version));
   }
 
-  copyFileSync(sourcePath, destPath);
+  copyPackageFile(sourcePath, destPath);
   console.log(`✓ Saved to ${destPath}`);
 }
 
-/** Ensure data directory exists. */
+/** Ensure data directory exists and reclaim abandoned staging left in it. */
 function ensureDataDir(): void {
-  mkdirSync(DATA_DIR, { recursive: true });
-}
-
-/** Load all packages from the data directory into the store. */
-function loadPackages(store: PackageStore): void {
-  if (!existsSync(DATA_DIR)) return;
-
-  for (const file of readdirSync(DATA_DIR)) {
-    if (!file.endsWith(".db")) continue;
-    try {
-      const info = readPackageInfo(join(DATA_DIR, file));
-      store.add(info);
-    } catch {
-      // Skip invalid packages
-    }
-  }
+  ensurePackagesDirectory(DATA_DIR);
 }
 
 /**
@@ -535,7 +563,7 @@ function loadPackages(store: PackageStore): void {
  * to split or parse is dropped on its own so one bad document can't fail the
  * build, which is only safe if the user can see it happened.
  */
-function reportBuilt(
+export function reportBuilt(
   result: BuildResult,
   name: string,
   version: string,
@@ -543,11 +571,37 @@ function reportBuilt(
 ): void {
   console.log(`✓ Built package: ${name}@${version}`);
   console.log(`✓ Saved to ${outputPath}`);
-
-  if (result.skippedFiles > 0) {
+  if (result.diagnostics) {
+    console.log(formatIngestionSummary(result.diagnostics));
+  } else if (result.skippedFiles > 0) {
     console.log(
-      `⚠️  Skipped ${result.skippedFiles} file(s) that could not be parsed`,
+      `⚠️  Skipped ${result.skippedFiles} file${result.skippedFiles === 1 ? "" : "s"} that could not be parsed`,
     );
+  }
+}
+
+/** Keep the installed package unchanged until its requested report is saved. */
+function buildWithDiagnostics(
+  outputPath: string,
+  files: MarkdownFile[],
+  options: PackageBuildOptions,
+  diagnosticsPath?: string,
+): BuildResult {
+  if (!diagnosticsPath) return buildPackage(outputPath, files, options);
+  if (resolve(diagnosticsPath) === resolve(outputPath)) {
+    throw new Error("Diagnostics and package output paths must differ");
+  }
+  const staged = createPackageTempFile(dirname(outputPath));
+  try {
+    const result = buildPackage(staged.path, files, options);
+    if (!result.diagnostics) {
+      throw new Error("Build did not produce ingestion diagnostics");
+    }
+    writeIngestionReport(diagnosticsPath, result.diagnostics);
+    staged.install(outputPath);
+    return { ...result, path: outputPath };
+  } finally {
+    staged.cleanup();
   }
 }
 
@@ -562,7 +616,7 @@ function reportInstalled(pkg: {
   );
 
   const store = new PackageStore();
-  loadPackages(store);
+  loadPackages(store, DATA_DIR);
   const preferred = store.get(pkg.name);
   if (!preferred || preferred.version === pkg.version) return;
 
@@ -648,7 +702,7 @@ function addFromFile(source: string, options: { save?: string }): void {
   const destPath = join(DATA_DIR, destName);
 
   if (resolve(sourcePath) !== destPath) {
-    copyFileSync(sourcePath, destPath);
+    copyPackageFile(sourcePath, destPath);
     console.log(`✓ Copied to ${destPath}`);
     info.path = destPath;
   }
@@ -668,47 +722,26 @@ async function addFromUrl(
 ): Promise<void> {
   console.log(`Downloading ${url}...`);
 
-  // Extract filename from URL for temp file
-  const urlObj = new URL(url);
-  const filename = basename(urlObj.pathname) || "package.db";
-
   // Download to temp location first
   ensureDataDir();
-  const tempPath = join(DATA_DIR, `.downloading-${Date.now()}-${filename}`);
+  const temp = createPackageTempFile(DATA_DIR);
 
   try {
-    await downloadFile(url, tempPath);
+    await downloadFile(url, temp.path);
     console.log(`✓ Downloaded`);
 
     // Validate the package
-    const info = readPackageInfo(tempPath);
+    const info = temp.install();
     console.log(`✓ Validated package`);
-
-    // Move to final location
-    const destName = getPackageFileName(info.name, info.version);
-    const destPath = join(DATA_DIR, destName);
-
-    // Remove old version if it exists
-    if (existsSync(destPath)) {
-      unlinkSync(destPath);
-    }
-
-    // Rename temp to final
-    renameSync(tempPath, destPath);
-    info.path = destPath;
 
     // Save to custom path if specified
     if (options.save) {
-      savePackageCopy(destPath, options.save, info.name, info.version);
+      savePackageCopy(info.path, options.save, info.name, info.version);
     }
 
     reportInstalled(info);
-  } catch (err) {
-    // Clean up temp file on error
-    if (existsSync(tempPath)) {
-      unlinkSync(tempPath);
-    }
-    throw err;
+  } finally {
+    temp.cleanup();
   }
 }
 
@@ -719,6 +752,8 @@ export interface AddFromGitOptions {
   name?: string;
   save?: string;
   lang?: string;
+  strict?: boolean;
+  diagnostics?: string;
 }
 
 /**
@@ -895,17 +930,20 @@ async function addFromGitClone(
     }
 
     // Read all markdown files (filtered by language)
+    const diagnostics: IngestionDiagnostic[] = [];
     const files = readLocalDocsFiles(tempDir, {
+      diagnostics,
       path: docsPath,
       lang: options.lang,
     });
     if (files.length === 0) {
-      throw new Error(
-        `No markdown files found${docsPath ? ` in ${docsPath}` : ""}. Use --path to specify or --lang all to include all languages.`,
+      throw new IngestionError(
+        `No documentation files found${docsPath ? ` in ${docsPath}` : ""}. Use --path to specify or --lang all to include all languages.`,
+        diagnostics,
       );
     }
     console.log(
-      `✓ Found ${files.length} markdown files${options.lang ? ` (lang: ${options.lang})` : ""}`,
+      `✓ Found ${files.length} documentation files${options.lang ? ` (lang: ${options.lang})` : ""}`,
     );
 
     // Build the package
@@ -916,11 +954,18 @@ async function addFromGitClone(
     );
 
     console.log(`Building package...`);
-    const result = buildPackage(outputPath, files, {
-      name: packageName,
-      version: versionLabel,
-      sourceUrl: url,
-    });
+    const result = buildWithDiagnostics(
+      outputPath,
+      files,
+      {
+        strict: options.strict,
+        name: packageName,
+        version: versionLabel,
+        sourceUrl: url,
+        diagnostics,
+      },
+      options.diagnostics,
+    );
 
     reportBuilt(result, packageName, versionLabel, outputPath);
 
@@ -974,17 +1019,20 @@ async function addFromLocalDir(
   }
 
   // Read all markdown files (filtered by language)
+  const diagnostics: IngestionDiagnostic[] = [];
   const files = readLocalDocsFiles(dirPath, {
+    diagnostics,
     path: docsPath,
     lang: options.lang,
   });
   if (files.length === 0) {
-    throw new Error(
-      `No markdown files found${docsPath ? ` in ${docsPath}` : ""}. Use --path to specify or --lang all to include all languages.`,
+    throw new IngestionError(
+      `No documentation files found${docsPath ? ` in ${docsPath}` : ""}. Use --path to specify or --lang all to include all languages.`,
+      diagnostics,
     );
   }
   console.log(
-    `✓ Found ${files.length} markdown files${options.lang ? ` (lang: ${options.lang})` : ""}`,
+    `✓ Found ${files.length} documentation files${options.lang ? ` (lang: ${options.lang})` : ""}`,
   );
 
   // Build the package
@@ -995,11 +1043,18 @@ async function addFromLocalDir(
   );
 
   console.log(`Building package...`);
-  const result = buildPackage(outputPath, files, {
-    name: packageName,
-    version: versionLabel,
-    sourceUrl: dirPath,
-  });
+  const result = buildWithDiagnostics(
+    outputPath,
+    files,
+    {
+      strict: options.strict,
+      name: packageName,
+      version: versionLabel,
+      sourceUrl: dirPath,
+      diagnostics,
+    },
+    options.diagnostics,
+  );
 
   reportBuilt(result, packageName, versionLabel, outputPath);
 
@@ -1029,6 +1084,11 @@ program
     "<source>",
     "Package source: local .db file, URL (.db), GitHub URL, git URL, website URL (auto-fetches llms.txt), or local directory",
   )
+  .option("--strict", "Fail on unreadable, unparseable, or empty documentation")
+  .option(
+    "--diagnostics <file>",
+    "Write detailed ingestion diagnostics as JSON",
+  )
   .option("--tag <tag>", "Git tag to checkout (for git repos)")
   .option("--pkg-version <version>", "Custom version label")
   .option("--path <path>", "Path to docs folder in repo/directory")
@@ -1048,10 +1108,20 @@ program
         name?: string;
         save?: string;
         lang?: string;
+        strict?: boolean;
+        diagnostics?: string;
       },
     ) => {
       try {
         const sourceType = detectSourceType(source);
+        if (
+          (options.strict || options.diagnostics) &&
+          (sourceType === "file" || sourceType === "url")
+        ) {
+          throw new Error(
+            "Ingestion diagnostics and strict validation require a documentation source, not a prebuilt .db package.",
+          );
+        }
 
         // Map pkgVersion to version for internal use
         const internalOptions = {
@@ -1077,6 +1147,20 @@ program
             break;
         }
       } catch (err) {
+        if (err instanceof IngestionError) {
+          console.error(formatIngestionSummary(err.diagnostics));
+          if (options.diagnostics) {
+            try {
+              writeIngestionReport(options.diagnostics, err.diagnostics);
+            } catch (reportError) {
+              console.error(
+                reportError instanceof Error
+                  ? reportError.message
+                  : reportError,
+              );
+            }
+          }
+        }
         console.error(`Error: ${err instanceof Error ? err.message : err}`);
         process.exit(1);
       }
@@ -1088,7 +1172,7 @@ program
   .description("Show installed packages")
   .action(() => {
     const store = new PackageStore();
-    loadPackages(store);
+    loadPackages(store, DATA_DIR);
     const packages = store.list();
 
     if (packages.length === 0) {
@@ -1152,13 +1236,41 @@ export function resolveRemoveTarget(
   return { pkg: exact };
 }
 
+/**
+ * Remove a package file, distinguishing "already gone" from a real failure.
+ *
+ * `unlinkSync` throws `ENOENT` when the file was already removed (for example
+ * by a concurrent cleanup); that still counts as removed. Any other error, or
+ * the file still existing afterward (a locked file on Windows can survive the
+ * unlink attempt), is a failure the caller must report rather than claiming
+ * success.
+ */
+export function removePackageFile(
+  path: string,
+): { removed: true } | { removed: false; reason: string } {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") {
+      return { removed: false, reason: (error as Error).message };
+    }
+  }
+
+  if (existsSync(path)) {
+    return { removed: false, reason: `file still exists at ${path}` };
+  }
+
+  return { removed: true };
+}
+
 program
   .command("remove")
   .description("Remove a documentation package")
   .argument("<name>", "Package name (e.g., 'next' or 'next@v16.2.0')")
   .action((name: string) => {
     const store = new PackageStore();
-    loadPackages(store);
+    loadPackages(store, DATA_DIR);
 
     const target = resolveRemoveTarget(name, store.list());
     if ("error" in target) {
@@ -1167,11 +1279,12 @@ program
       process.exit(1);
     }
 
-    // Delete file from disk
-    try {
-      unlinkSync(target.pkg.path);
-    } catch {
-      // Ignore deletion errors
+    const result = removePackageFile(target.pkg.path);
+    if (!result.removed) {
+      console.error(
+        `Error: Failed to remove ${packageKey(target.pkg)}: ${result.reason}`,
+      );
+      process.exit(1);
     }
 
     console.log(`Removed: ${packageKey(target.pkg)}`);
@@ -1196,7 +1309,10 @@ program
       libs?: string[];
     }) => {
       const store = new PackageStore();
-      loadPackages(store);
+      // Ensure the package directory exists before the initial scan and watcher
+      // setup, so a first run with a fresh HOME still starts a real watcher.
+      ensureDataDir();
+      loadPackages(store, DATA_DIR);
 
       const allowedLibraries = options.libs
         ? resolveAllowedLibraries(options.libs, store.list())
@@ -1222,6 +1338,9 @@ program
       const server = new ContextServer(store, { allowedLibraries });
 
       if (options.http !== undefined) {
+        // HTTP serves each session its own ContextServer, so a root-server
+        // watcher could not refresh those sessions. Keep watching scoped to the
+        // single-server stdio transport below.
         const port =
           typeof options.http === "string"
             ? Number.parseInt(options.http, 10)
@@ -1243,6 +1362,19 @@ program
         });
         console.error(`Listening on http://${host}:${actualPort}/mcp`);
       } else {
+        // Start watching before `server.start()` so a package change during
+        // startup is not missed. `refreshGetDocsTool()` is exactly-once, so an
+        // early watch event may register `get_docs` and `start()` updates it
+        // rather than registering it a second time. The watcher reloads the
+        // store and refreshes `get_docs` (notifying the MCP client) whenever a
+        // separate `context add`/`remove` changes the package directory on
+        // disk. It is unref'd and recovers from watch errors and directory
+        // removal, so it never keeps the process alive or crashes the server.
+        watchDirectory(DATA_DIR, () => {
+          reloadPackages(store, DATA_DIR);
+          server.refreshGetDocsTool();
+        });
+
         await server.start();
       }
     },
@@ -1311,7 +1443,7 @@ program
   .argument("<topic>", GET_DOCS_TOPIC_DESCRIPTION)
   .action((library: string, topic: string) => {
     const store = new PackageStore();
-    loadPackages(store);
+    loadPackages(store, DATA_DIR);
 
     const packages = store.list();
     const pkg = store.get(library);

@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   detectSourceType,
   fetchWebPage,
@@ -6,12 +9,98 @@ import {
   packageNameFromUrl,
   parseLibSpec,
   parseRegistryPackage,
+  removePackageFile,
+  reportBuilt,
   resolveAllowedLibraries,
   resolveLlmsTxtUrls,
   resolveRemoveTarget,
   suggestPackageNameFromUrl,
 } from "./cli.js";
+import { createIngestionReport } from "./ingestion.js";
+import type { BuildResult, buildPackage } from "./package-builder.js";
 import type { PackageInfo } from "./store.js";
+
+describe("reportBuilt", () => {
+  it.each([0, 1, 2])("reports %i parse failures only when nonzero", (count) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const result: BuildResult = {
+        path: "package.db",
+        sectionCount: 1,
+        totalTokens: 10,
+        skippedFiles: count,
+        diagnostics: createIngestionReport(
+          Array.from({ length: count }, (_, index) => ({
+            path: `broken-${index}.md`,
+            kind: "file",
+            outcome: "parse-error",
+          })),
+        ),
+      };
+      reportBuilt(result, "fixture", "1", result.path);
+      const output = log.mock.calls.flat().join("\n");
+      const matches = output.match(/\d+ parse failures?/g);
+      if (count === 0) {
+        expect(matches).toBeNull();
+      } else {
+        expect(matches).toEqual([
+          `${count} parse failure${count === 1 ? "" : "s"}`,
+        ]);
+      }
+      expect(output).not.toContain("Skipped");
+      expect(output).not.toContain("could not be parsed");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("prints a single short summary line for a clean build", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const result: BuildResult = {
+        path: "package.db",
+        sectionCount: 1,
+        totalTokens: 10,
+        skippedFiles: 0,
+        diagnostics: createIngestionReport([
+          { path: "a.md", kind: "file", outcome: "indexed", sections: 1 },
+        ]),
+      };
+      reportBuilt(result, "fixture", "1", result.path);
+      const output = log.mock.calls.flat().join("\n");
+      expect(output).toContain(
+        "Ingestion: 1 documentation file discovered, 1 selected, 1 indexed, 1 section",
+      );
+      expect(output).not.toContain("excluded");
+      expect(output).not.toContain("duplicate");
+      expect(output).not.toContain("unreadable");
+      expect(output).not.toContain("parse failure");
+      expect(output).not.toContain("empty");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("keeps skipped-file warnings for legacy results without diagnostics", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const result: BuildResult = {
+        path: "package.db",
+        sectionCount: 1,
+        totalTokens: 10,
+        skippedFiles: 1,
+      };
+      const build = vi.fn<typeof buildPackage>().mockReturnValue(result);
+      const built = build("package.db", [], { name: "fixture", version: "1" });
+      reportBuilt(built, "fixture", "1", built.path);
+      expect(log.mock.calls.flat().join("\n")).toContain(
+        "Skipped 1 file that could not be parsed",
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
 
 describe("detectSourceType", () => {
   describe("file sources", () => {
@@ -617,5 +706,47 @@ describe("httpLimitsFromEnv", () => {
         httpLimitsFromEnv({ CONTEXT_SESSION_IDLE_TIMEOUT: bad }),
       ).toThrow(/CONTEXT_SESSION_IDLE_TIMEOUT must be a positive integer/);
     }
+  });
+});
+
+describe("removePackageFile", () => {
+  const dir = join(
+    tmpdir(),
+    `context-remove-test-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+
+  beforeEach(() => {
+    mkdirSync(dir, { recursive: true });
+  });
+
+  afterEach(() => {
+    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("removes an existing file", () => {
+    const file = join(dir, "react@18.0.0.db");
+    writeFileSync(file, "db");
+
+    expect(removePackageFile(file)).toEqual({ removed: true });
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("treats an already missing file as removed", () => {
+    expect(removePackageFile(join(dir, "missing.db"))).toEqual({
+      removed: true,
+    });
+  });
+
+  it("reports failure when the file cannot be removed", () => {
+    // `unlink` fails for a directory on every supported platform and the path
+    // remains afterward, which exercises the failure branch without platform
+    // specific filesystem tricks.
+    const dirPath = join(dir, "not-a-file.db");
+    mkdirSync(dirPath);
+
+    const result = removePackageFile(dirPath);
+
+    expect(result.removed).toBe(false);
+    expect(existsSync(dirPath)).toBe(true);
   });
 });

@@ -9,6 +9,7 @@
   <a href="https://www.npmjs.com/package/@neuledge/context"><img src="https://img.shields.io/npm/v/@neuledge/context.svg" alt="npm version"></a>
   <a href="https://github.com/neuledge/context/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.0-blue.svg" alt="TypeScript"></a>
+  <a href="https://human0.ai/oss/neuledge-context/badge"><img src="https://human0.ai/oss/badge.svg" alt="Maintained by human0"></a>
 </p>
 
 ---
@@ -17,10 +18,10 @@ AI agents are trained on outdated docs. When libraries release new versions, you
 
 ```js
 // Your AI, mass-trained on AI SDK v5 docs, will suggest:
-import { Experimental_Agent as Agent, stepCountIs } from 'ai';
+import { Experimental_Agent as Agent, stepCountIs } from "ai";
 
 // But v6 changed the API entirely:
-import { ToolLoopAgent } from 'ai';
+import { ToolLoopAgent } from "ai";
 ```
 
 The fix isn't better prompting. It's giving your AI the right docs.
@@ -33,6 +34,12 @@ Context is an MCP server backed by a [community-driven package registry](registr
 
 <p align="center">
   <img src="https://media.githubusercontent.com/media/neuledge/context/main/packages/context/assets/ai-sdk-demo.gif" alt="Context demo" width="800">
+</p>
+
+<p align="center">
+  <a href="https://human0.ai/oss/neuledge-context/banner">
+    <img src="https://human0.ai/oss/banner.svg" alt="Maintained by human0">
+  </a>
 </p>
 
 ---
@@ -62,6 +69,7 @@ claude mcp add context -- context serve
 <summary><strong>Claude Desktop</strong></summary>
 
 Add to your config file:
+
 - **Linux**: `~/.config/claude/claude_desktop_config.json`
 - **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
 - **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
@@ -149,6 +157,7 @@ Click the **Start** button that appears in the file, then use Agent mode in Copi
 <summary><strong>Windsurf</strong></summary>
 
 Add to `~/.codeium/windsurf/mcp_config.json`:
+
 - **Windows**: `%USERPROFILE%\.codeium\windsurf\mcp_config.json`
 
 ```json
@@ -205,7 +214,6 @@ extensions:
 
 </details>
 
-
 <details>
 <summary><strong>OpenCode</strong></summary>
 
@@ -241,15 +249,15 @@ The registry is what makes Context plug and play. It's a growing collection of *
 
 **Popular packages available today:**
 
-| Category | Libraries |
-|----------|-----------|
-| **Frameworks** | Next.js, Nuxt, Astro, SvelteKit, Remix, Hono |
-| **React ecosystem** | React, React Router, TanStack Query, Zustand, Redux Toolkit |
-| **Databases & ORMs** | Prisma, Drizzle, Mongoose, TypeORM |
-| **Styling** | Tailwind CSS, shadcn/ui, Styled Components |
-| **Testing** | Vitest, Playwright, Jest, Testing Library |
-| **APIs & Auth** | tRPC, GraphQL, NextAuth.js, Passport |
-| **AI & LLMs** | LangChain, AI SDK, OpenAI, Anthropic SDK |
+| Category             | Libraries                                                   |
+| -------------------- | ----------------------------------------------------------- |
+| **Frameworks**       | Next.js, Nuxt, Astro, SvelteKit, Remix, Hono                |
+| **React ecosystem**  | React, React Router, TanStack Query, Zustand, Redux Toolkit |
+| **Databases & ORMs** | Prisma, Drizzle, Mongoose, TypeORM                          |
+| **Styling**          | Tailwind CSS, shadcn/ui, Styled Components                  |
+| **Testing**          | Vitest, Playwright, Jest, Testing Library                   |
+| **APIs & Auth**      | tRPC, GraphQL, NextAuth.js, Passport                        |
+| **AI & LLMs**        | LangChain, AI SDK, OpenAI, Anthropic SDK                    |
 
 [Browse the full registry →](registry/)
 
@@ -297,6 +305,20 @@ context add ./my-project --name my-lib --pkg-version 2.0 --save ./packages/
 context add ./packages/my-lib@2.0.db
 ```
 
+Rebuilds and installs stage a replacement beside the destination, then close and
+validate it before replacing the installed package. A failed build, download, or
+replacement leaves the previous package available. Temporary files are excluded
+from package discovery. If the operating system blocks replacement of an open
+file (for example, on Windows), close the reader and retry the install.
+
+Builds print a one-line ingestion summary (discovered, selected, and indexed
+documents and sections), listing only the problem kinds that actually occurred —
+exclusions, duplicates, unreadable files/directories, parse failures, and empty
+documents. Use `--diagnostics ingestion.json` for a per-path JSON report and
+`--strict` to reject read/parse errors and empty documents before installing.
+See the [ingestion reporting guide](docs/ingestion-report.md) for the report
+schema, strict-failure behavior, and library use.
+
 ---
 
 ## :whale: Docker
@@ -311,10 +333,10 @@ docker run --rm -p 8080:8080 \
   ghcr.io/teejs/context:latest
 ```
 
-| Tag | Moves when |
-|-----|------------|
+| Tag                   | Moves when                                                                                    |
+| --------------------- | --------------------------------------------------------------------------------------------- |
 | `latest`, `<version>` | the package version changes on `main`, which is the commit each npm release is published from |
-| `main`, `sha-<short>` | every push to `main` that touches the package |
+| `main`, `sha-<short>` | every push to `main` that touches the package                                                 |
 
 To build the image yourself:
 
@@ -421,12 +443,12 @@ context add /path/to/repo --path docs
 context add ./my-lib --name my-library --pkg-version 1.0.0
 ```
 
-| Option | Description |
-|--------|-------------|
-| `--pkg-version <version>` | Custom version label |
-| `--path <path>` | Path to docs folder in repo/directory |
-| `--name <name>` | Custom package name |
-| `--save <path>` | Save a copy of the package to the specified path |
+| Option                    | Description                                      |
+| ------------------------- | ------------------------------------------------ |
+| `--pkg-version <version>` | Custom version label                             |
+| `--path <path>`           | Path to docs folder in repo/directory            |
+| `--name <name>`           | Custom package name                              |
+| `--save <path>`           | Save a copy of the package to the specified path |
 
 **Saving packages for sharing:**
 
@@ -495,6 +517,7 @@ context add https://github.com/reactjs/react.dev
 ```
 
 Common patterns for documentation repositories:
+
 - `project-docs` (e.g., `prisma/docs`)
 - `project.dev` or `project.io` (e.g., `reactjs/react.dev`)
 - `project-website` (e.g., `expressjs/expressjs.com`)
@@ -566,27 +589,29 @@ context serve --http 3000 --host 0.0.0.0
 context serve --libs react next@15.0.4
 ```
 
-| Option | Description |
-|--------|-------------|
-| `--http [port]` | Start as HTTP server instead of stdio (default port: 8080) |
-| `--host <host>` | Host to bind to (default: 127.0.0.1) |
+| Option              | Description                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--http [port]`     | Start as HTTP server instead of stdio (default port: 8080)                                                                                                                                                                                                                                                                                                                       |
+| `--host <host>`     | Host to bind to (default: 127.0.0.1)                                                                                                                                                                                                                                                                                                                                             |
 | `--libs <names...>` | Restrict the session to a fixed set of installed libraries. Each entry is a name (`react`, exposing every installed version) or `name@version` (`react@18.3.1`, exposing only that version). When set, `search_packages` and `download_package` are hidden so the session is locked to that list. Useful for per-project scoping when you have many packages installed globally. |
 
 The HTTP transport uses the [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports#streamable-http) protocol, enabling multiple clients on the local network to connect to a single server instance. The endpoint is available at `http://<host>:<port>/mcp`.
 
 The HTTP server bounds its own resource use so clients that disappear without closing their session cannot exhaust it. Tune the limits with environment variables (positive integers; an invalid value is a startup error):
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CONTEXT_MAX_SESSIONS` | `64` | Maximum concurrent MCP sessions. New sessions beyond this get HTTP 503 with a `Retry-After` header. |
-| `CONTEXT_SESSION_IDLE_TIMEOUT` | `1800` | Seconds a session may sit with no requests and no open SSE stream before the server closes it. A client whose session was closed gets HTTP 404 and must re-initialize. |
+| Variable                       | Default | Description                                                                                                                                                            |
+| ------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONTEXT_MAX_SESSIONS`         | `64`    | Maximum concurrent MCP sessions. New sessions beyond this get HTTP 503 with a `Retry-After` header.                                                                    |
+| `CONTEXT_SESSION_IDLE_TIMEOUT` | `1800`  | Seconds a session may sit with no requests and no open SSE stream before the server closes it. A client whose session was closed gets HTTP 404 and must re-initialize. |
 
 The HTTP server bounds its own resource use so clients that disappear without closing their session cannot exhaust it. Tune the limits with environment variables (positive integers; an invalid value is a startup error):
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CONTEXT_MAX_SESSIONS` | `64` | Maximum concurrent MCP sessions. New sessions beyond this get HTTP 503 with a `Retry-After` header. |
-| `CONTEXT_SESSION_IDLE_TIMEOUT` | `1800` | Seconds a session may sit with no requests and no open SSE stream before the server closes it. A client whose session was closed gets HTTP 404 and must re-initialize. |
+| Variable                       | Default | Description                                                                                                                                                            |
+| ------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONTEXT_MAX_SESSIONS`         | `64`    | Maximum concurrent MCP sessions. New sessions beyond this get HTTP 503 with a `Retry-After` header.                                                                    |
+| `CONTEXT_SESSION_IDLE_TIMEOUT` | `1800`  | Seconds a session may sit with no requests and no open SSE stream before the server closes it. A client whose session was closed gets HTTP 404 and must re-initialize. |
+
+Running stdio sessions reload automatically. While a stdio `context serve` is connected, a separate `context add` or `context remove` updates the server's installed-package list and refreshes the `get_docs` tool, so the connected MCP client picks up the change via a `tools/list_changed` notification without reconnecting or restarting the server. This live reload is stdio-only: an HTTP server started with `--http` does not watch the package directory, so restart it to see packages added or removed by the CLI.
 
 ### `context query <library> <topic>`
 
@@ -601,6 +626,18 @@ context query nextjs 'middleware authentication'
 
 # Returns the same JSON format as the MCP get_docs tool
 ```
+
+Topics are literal keywords, matched together (AND). Punctuation separates words,
+so `ExecStart=`, `systemctl --user`, and `spring.main.banner-mode` can be used
+directly. Underscores stay inside a word, so `spring_boot` matches the identifier
+rather than the two words apart. Words such as `AND`, `OR`, `NOT`, and `NEAR` are searched as text;
+advanced FTS syntax is not supported.
+
+Use paired double quotes for a phrase, for example
+`context query nextjs '"server components" rendering'`. Phrase words must appear
+next to each other in order, with the usual search stemming. An unmatched double
+quote is ignored and the remaining words are searched as keywords. Empty or
+punctuation-only topics return no results. These rules also apply to MCP `get_docs`.
 
 ---
 
@@ -629,11 +666,13 @@ context query nextjs 'middleware authentication'
 ```
 
 **First time you ask about a library:**
+
 1. The MCP server searches the community registry
 2. Downloads the pre-built documentation package (a SQLite `.db` file)
 3. Stores it locally in `~/.context/packages/`
 
 **Every time after:**
+
 1. FTS5 full-text search finds relevant sections locally
 2. Smart filtering keeps results within token budget
 3. Your AI gets focused, accurate documentation in under 10ms
@@ -671,6 +710,7 @@ Yes! The `registry/` directory has YAML definitions organized by package manager
 - **`registry/npm/`** — JavaScript/TypeScript (Next.js, React, Tailwind, etc.)
 - **`registry/pip/`** — Python (FastAPI, Flask, Django, Pydantic)
 - **`registry/maven/`** — Java (Spring Boot, JUnit, Micrometer)
+- **`registry/go/`** — Go modules, by full module path (Cobra)
 
 To add a package, create a YAML file. Two source types are supported:
 
@@ -709,7 +749,7 @@ versions:
         - "changelog.html"
 ```
 
-Version discovery is supported for npm, PyPI, and Maven Central. See existing definitions for examples.
+Version discovery is supported for npm, PyPI, Maven Central, Hex, and the Go module proxy. See existing definitions for examples.
 
 ---
 

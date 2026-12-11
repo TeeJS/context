@@ -3,10 +3,19 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, unlinkSync } from "node:fs";
-import { type DocSection, parseDocument } from "./build.js";
+import { dirname } from "node:path";
+import { type DocSection, fileTitle, parseDocument } from "./build.js";
 import { openDatabase } from "./database.js";
 import { REMOVED_TAGS } from "./html.js";
+import {
+  createIngestionReport,
+  type IngestionDiagnostic,
+  type IngestionReport,
+  ingestionErrorReason,
+  validateIngestion,
+} from "./ingestion.js";
+import { fencedLines } from "./markdown-fences.js";
+import { createPackageTempFile } from "./package-file.js";
 
 /**
  * Generate a content hash for section deduplication.
@@ -23,6 +32,14 @@ export interface PackageBuildOptions {
   sourceUrl?: string;
   /** Git commit SHA used to build this package (for skip-if-unchanged checks) */
   sourceCommit?: string;
+  /** Deterministic registry build inputs, used for publication freshness. */
+  buildFingerprint?: string;
+  /** Automatically generated revision of the ingestion implementation. */
+  ingestionRevision?: string;
+  /** Outcomes collected while selecting and reading source documents. */
+  diagnostics?: readonly IngestionDiagnostic[];
+  /** Reject read/parse failures and empty documents before changing outputPath. */
+  strict?: boolean;
 }
 
 export interface MarkdownFile {
@@ -36,6 +53,8 @@ export interface BuildResult {
   totalTokens: number;
   /** Files dropped whole because splitting or parsing them threw. */
   skippedFiles: number;
+  /** Optional for compatibility with existing result objects and mocks. */
+  diagnostics?: IngestionReport;
 }
 
 /**
@@ -64,33 +83,22 @@ const MAX_CARRIED_HEADING = 1024;
 /**
  * Split markdown into one chunk per `##` section.
  *
- * Fenced code blocks are tracked so that `## ` lines inside them — common in docs that
- * demonstrate markdown — aren't mistaken for headings and split mid-fence. Fence
- * handling follows CommonMark: an opening fence may carry an info string, a closing
- * fence may not, and only the same character in at least the same run length closes.
+ * Fenced code blocks (`fencedLines`) are skipped so that `## ` lines inside them, common
+ * in docs that demonstrate markdown, aren't mistaken for headings and split mid-fence.
  */
 export function splitMarkdownByHeadings(file: MarkdownFile): MarkdownFile[] {
+  const lines = file.content.split("\n");
+  const inCode = fencedLines(lines);
   const parts: string[] = [];
   let current: string[] = [];
-  let openFence: string | null = null;
 
-  for (const line of file.content.split("\n")) {
-    const [, marker, info] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
-
-    if (marker) {
-      if (openFence === null) {
-        // Backtick fences can't have a backtick in the info string; that isn't a fence.
-        if (marker[0] !== "`" || !info?.includes("`")) openFence = marker;
-      } else if (marker.startsWith(openFence) && !info?.trim()) {
-        openFence = null;
-      }
-    } else if (openFence === null && H2_LINE.test(line) && current.length) {
+  lines.forEach((line, i) => {
+    if (!inCode[i] && H2_LINE.test(line) && current.length) {
       parts.push(current.join("\n"));
       current = [];
     }
-
     current.push(line);
-  }
+  });
   if (current.length) parts.push(current.join("\n"));
 
   if (parts.length <= 1) return [file];
@@ -558,7 +566,13 @@ function parseChunks(file: MarkdownFile): DocSection[] {
     }
   }
 
-  return sections;
+  // A file's sections share one title. A page's h1 is only in the chunk that opens it,
+  // so when a split file's chunks disagree — a continuation fell back to the file name,
+  // or a concatenation (an llms-full.txt) has a page per chunk — the file name names
+  // them all. A frontmatter title reaches every chunk, so it is kept.
+  const titles = new Set(sections.map((s) => s.docTitle));
+  const docTitle = titles.size > 1 ? fileTitle(file.path) : undefined;
+  return docTitle ? sections.map((s) => ({ ...s, docTitle })) : sections;
 }
 
 /**
@@ -569,11 +583,92 @@ export function buildPackage(
   files: MarkdownFile[],
   options: PackageBuildOptions,
 ): BuildResult {
-  // Remove existing file if present
-  if (existsSync(outputPath)) {
-    unlinkSync(outputPath);
-  }
+  const parsed = parsePackageFiles(files, options.diagnostics);
+  if (options.strict) validateIngestion(parsed.diagnostics);
 
+  const temp = createPackageTempFile(dirname(outputPath));
+  try {
+    const result = writePackage(temp.path, parsed, options);
+    temp.install(outputPath);
+    return { ...result, path: outputPath };
+  } finally {
+    temp.cleanup();
+  }
+}
+
+interface ParsedPackage {
+  sections: DocSection[];
+  skippedFiles: number;
+  diagnostics: IngestionReport;
+}
+
+/** Parse and report before opening a database or staging a replacement. */
+function parsePackageFiles(
+  files: MarkdownFile[],
+  sourceDiagnostics: readonly IngestionDiagnostic[] = [],
+): ParsedPackage {
+  const allSections: DocSection[] = [];
+  const seenHashes = new Map<string, string>();
+  const entries: IngestionDiagnostic[] = [...sourceDiagnostics];
+  let skippedFiles = 0;
+
+  // Parse before opening the output so strict validation never replaces an
+  // installed package with an incomplete build. Keep only one file's split
+  // chunks alive at a time, as before.
+  for (const file of files) {
+    try {
+      const sections = parseChunks(file);
+      let indexed = 0;
+      let duplicateOf: string | undefined;
+      for (const section of sections) {
+        const hash = contentHash(section.content);
+        if (seenHashes.has(hash)) {
+          duplicateOf ??= seenHashes.get(hash);
+        } else {
+          seenHashes.set(hash, file.path);
+          allSections.push(section);
+          indexed++;
+        }
+      }
+      entries.push({
+        path: file.path,
+        kind: "file",
+        outcome: !sections.length ? "empty" : indexed ? "indexed" : "duplicate",
+        ...(!sections.length
+          ? { reason: "Document produced no sections" }
+          : indexed
+            ? {
+                sections: indexed,
+                duplicateSections: sections.length - indexed,
+              }
+            : {
+                reason: "All sections duplicate earlier content",
+                duplicateOf,
+              }),
+      });
+    } catch (error) {
+      skippedFiles++;
+      entries.push({
+        path: file.path,
+        kind: "file",
+        outcome: "parse-error",
+        reason: ingestionErrorReason(error),
+      });
+    }
+  }
+  return {
+    sections: allSections,
+    skippedFiles,
+    diagnostics: createIngestionReport(entries),
+  };
+}
+
+function writePackage(
+  outputPath: string,
+  parsed: ParsedPackage,
+  options: PackageBuildOptions,
+): BuildResult {
+  const { sections: allSections, skippedFiles, diagnostics } = parsed;
   const db = openDatabase(outputPath);
 
   try {
@@ -611,40 +706,18 @@ export function buildPackage(
     if (options.sourceCommit) {
       insertMeta.run("source_commit", options.sourceCommit);
     }
+    if (options.buildFingerprint) {
+      insertMeta.run("build_fingerprint", options.buildFingerprint);
+    }
+    if (options.ingestionRevision) {
+      insertMeta.run("ingestion_revision", options.ingestionRevision);
+    }
 
     // Parse and insert chunks
     const insertChunk = db.prepare(`
       INSERT INTO chunks (doc_path, doc_title, section_title, content, tokens, has_code)
       VALUES (?, ?, ?, ?, ?, ?)
     `);
-
-    const allSections: DocSection[] = [];
-    const seenHashes = new Set<string>();
-    let skippedFiles = 0;
-
-    for (const file of files) {
-      try {
-        // Splitting is inside the guard on purpose: it walks untrusted markup, so a
-        // throw there has to cost one file rather than the whole registry build. Doing
-        // it per file also keeps only one file's chunks alive at a time.
-        const sections = parseChunks(file);
-
-        for (const section of sections) {
-          // Deduplicate sections with identical content (ignore titles)
-          const hash = contentHash(section.content);
-          if (!seenHashes.has(hash)) {
-            seenHashes.add(hash);
-            allSections.push(section);
-          }
-        }
-      } catch {
-        // A file that cannot be split or parsed is dropped whole, so a half-indexed
-        // document never reaches the package. The failure is counted rather than
-        // logged: `buildPackage` has no logger, and a silent skip is how a registry
-        // build loses documents without anyone noticing.
-        skippedFiles++;
-      }
-    }
 
     // Insert all sections in a transaction
     const insertAll = db.transaction((sections: DocSection[]) => {
@@ -672,6 +745,7 @@ export function buildPackage(
       sectionCount: allSections.length,
       totalTokens,
       skippedFiles,
+      diagnostics,
     };
   } finally {
     db.close();
