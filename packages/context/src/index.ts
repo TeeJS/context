@@ -46,6 +46,11 @@ export {
 } from "./git.js";
 export { parseHtml } from "./html.js";
 export {
+  type IngestionDiagnostic,
+  IngestionError,
+  type IngestionReport,
+} from "./ingestion.js";
+export {
   type BuildResult,
   buildPackage,
   type MarkdownFile,

@@ -7,6 +7,9 @@
  */
 
 import { inflateRawSync } from "node:zlib";
+import { type IngestionDiagnostic, IngestionError } from "@neuledge/context";
+import { compileGlob } from "./glob.js";
+import { ingestionErrorReason } from "./ingestion.js";
 
 const DOCUMENTATION_EXTENSIONS = [
   ".md",
@@ -49,21 +52,32 @@ interface ZipEntry {
   localHeaderOffset: number;
 }
 
+interface ZipOptions {
+  docsPath?: string;
+  excludePaths?: string[];
+  diagnostics?: IngestionDiagnostic[];
+}
+
 /**
- * Download a ZIP file from a URL and extract documentation files.
- * Optionally filters to a specific subdirectory within the archive.
- * Supports exclude patterns (glob-style with * wildcards) to skip unwanted files.
+ * Download a ZIP file from a URL and return its raw bytes.
  */
-export async function downloadAndExtractZip(
-  url: string,
-  options?: { docsPath?: string; excludePaths?: string[] },
-): Promise<Array<{ path: string; content: string }>> {
+export async function downloadZipBuffer(url: string): Promise<Buffer> {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Failed to download ZIP from ${url}: ${response.status}`);
   }
+  return Buffer.from(await response.arrayBuffer());
+}
 
-  const buffer = Buffer.from(await response.arrayBuffer());
+/**
+ * Extract documentation files from ZIP archive bytes.
+ * Optionally filters to a specific subdirectory within the archive.
+ * Supports exclude patterns (glob-style with * wildcards) to skip unwanted files.
+ */
+export function extractZipBuffer(
+  buffer: Buffer,
+  options?: ZipOptions,
+): Array<{ path: string; content: string }> {
   const entries = readCentralDirectory(buffer);
 
   const files: Array<{ path: string; content: string }> = [];
@@ -87,29 +101,56 @@ export async function downloadAndExtractZip(
 
     // Skip default ignored files (by basename)
     const basename = relativePath.split("/").pop() ?? "";
-    if (IGNORED_FILES.has(basename)) continue;
+    if (IGNORED_FILES.has(basename)) {
+      options?.diagnostics?.push({
+        path: relativePath,
+        kind: "file",
+        outcome: "excluded",
+        reason: "generated-navigation",
+      });
+      continue;
+    }
 
     // Apply custom exclude patterns against relative path
-    if (excludePatterns?.some((re) => re.test(relativePath))) continue;
+    if (excludePatterns?.some((re) => re.test(relativePath))) {
+      options?.diagnostics?.push({
+        path: relativePath,
+        kind: "file",
+        outcome: "excluded",
+        reason: "exclude_paths",
+      });
+      continue;
+    }
 
-    const content = extractEntry(buffer, entry);
-    files.push({ path: relativePath, content });
+    try {
+      const content = extractEntry(buffer, entry);
+      files.push({ path: relativePath, content });
+    } catch (error) {
+      const diagnostic: IngestionDiagnostic = {
+        path: relativePath,
+        kind: "file",
+        outcome: "read-error",
+        reason: ingestionErrorReason(error),
+      };
+      options?.diagnostics?.push(diagnostic);
+      throw new IngestionError(
+        `Could not extract ${relativePath}: ${ingestionErrorReason(error)}`,
+        options?.diagnostics ?? [diagnostic],
+      );
+    }
   }
 
   return files;
 }
 
 /**
- * Compile a simple glob pattern to a RegExp.
- * Supports * (any chars except /) and ** (any chars including /).
+ * Download a ZIP file from a URL and extract documentation files.
  */
-function compileGlob(pattern: string): RegExp {
-  const escaped = pattern
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*\*/g, "\0")
-    .replace(/\*/g, "[^/]*")
-    .replace(/\0/g, ".*");
-  return new RegExp(`^${escaped}$`);
+export async function downloadAndExtractZip(
+  url: string,
+  options?: ZipOptions,
+): Promise<Array<{ path: string; content: string }>> {
+  return extractZipBuffer(await downloadZipBuffer(url), options);
 }
 
 /** Get lowercase file extension including the dot. */
